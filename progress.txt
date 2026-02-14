@@ -1,0 +1,115 @@
+## Task 1: Parent POM and Module Structure — COMPLETE
+- Created parent pom.xml with groupId dev.alexmachekhin, artifactId random-number-service, packaging pom
+- Declared three submodules: random-common, random-server, random-client
+- Configured Java 25 as source/target with -parameters compiler flag
+- Imported Spring Boot 4.0.2 BOM for dependency management
+- Pinned all core Maven plugins (clean 3.5.0, resources 3.4.0, compiler 3.15.0, surefire 3.5.4, jar 3.5.0, install 3.1.4)
+- Created module pom.xml files with proper parent references and dependencies
+- Created source directory structures for all modules
+- Verified: `mvn clean compile` succeeds with BUILD SUCCESS across all 4 modules
+
+## Task 2: Common Module — COMPLETE
+- Created `RandomRequest` record with compact constructor validation (min must be < max)
+- Created `RandomResponse` record with fields: result (int), min (int), max (int), timestamp (Instant)
+- Created `ErrorResponse` record with fields: message (String), status (int), timestamp (Instant)
+- Added Jackson 3 (`tools.jackson.core:jackson-databind`) and JUnit 5 as test-scoped dependencies
+- No Spring dependencies in random-common (quality gate satisfied)
+- 16 unit tests covering:
+  - Validation logic (valid request, min == max throws, min > max throws, negative values)
+  - JSON serialization for all three records
+  - JSON deserialization for all three records
+  - Round-trip serialization/deserialization for all three records
+  - Deserialization of invalid data triggers validation error
+- All tests pass, full reactor build succeeds
+## Task 3: Server Module — COMPLETE
+- Created `RandomServerApplication` Spring Boot main class in `dev.alexmachekhin.random.server`
+- Implemented `RandomController` with reactive GET `/api/random` endpoint accepting `min` and `max` query params
+- Generates random int in [min, max] inclusive using `ThreadLocalRandom`, returns `RandomResponse` JSON
+- Input validation: delegates to `RandomRequest` compact constructor (min must be < max)
+- Created `GlobalExceptionHandler` with `@ControllerAdvice` handling:
+  - `IllegalArgumentException` (min >= max) → 400 with ErrorResponse
+  - `ServerWebInputException` (non-integer params) → 400 with ErrorResponse
+  - `MissingRequestValueException` (missing params) → 400 with ErrorResponse
+  - Generic `Exception` → 500 with ErrorResponse
+- Added `spring-boot-webtestclient` test dependency for `@AutoConfigureWebTestClient`
+- 12 integration tests using WebTestClient covering:
+  - Successful random generation with range validation
+  - Result within range across 50 repeated requests
+  - Missing min parameter, missing max parameter, both missing
+  - min > max, min == max
+  - Non-integer min, non-integer max
+  - Boundary value (min = max - 1)
+  - Negative range, large range
+- All 28 tests pass (16 common + 12 server), BUILD SUCCESS
+## Task 4: Server Configuration and Actuator — COMPLETE
+- Created `application.yml` with server port 8080 and configurable defaults (`app.random.default-min=1`, `app.random.default-max=100`)
+- Created `RandomProperties` record with `@ConfigurationProperties(prefix = "app.random")` for type-safe config binding
+- Enabled config properties via `@EnableConfigurationProperties(RandomProperties.class)` on `RandomServerApplication`
+- Updated `RandomController` to accept optional `Integer` params (`required = false`) with fallback to configured defaults
+- Added `spring-boot-starter-actuator` dependency to random-server pom.xml
+- Exposed health and metrics actuator endpoints via `management.endpoints.web.exposure.include: health,metrics`
+- Added custom Micrometer `Counter` metric (`random.requests.total`) that increments on each request
+- Updated tests: replaced 3 missing-param 400 tests with 3 default-fallback 200 tests (missing min, missing max, both missing)
+- Added `shouldExposeActuatorHealthEndpoint` test verifying `/actuator/health` returns status UP
+- Added `shouldIncrementRequestCounter` test verifying `/actuator/metrics/random.requests.total` counter increments
+- All 30 tests pass (16 common + 14 server), BUILD SUCCESS
+## Task 5: Client Module — COMPLETE
+- Created `InvalidRequestException` extending RuntimeException, wraps `ErrorResponse` for 400 errors
+- Created `ServiceUnavailableException` extending RuntimeException, captures status code for 5xx errors
+- Implemented `RandomNumberClient` using Spring WebClient with builder pattern:
+  - `RandomNumberClient.builder().baseUrl("http://localhost:8080").build()`
+  - Configurable timeout (default 5 seconds), maxRetries (default 3), minBackoff (default 100ms)
+  - Calls GET `/api/random?min={min}&max={max}` and returns `Mono<RandomResponse>`
+  - Translates 4xx HTTP errors into `InvalidRequestException` (deserializes `ErrorResponse` body)
+  - Translates 5xx HTTP errors into `ServiceUnavailableException`
+  - Retry with exponential backoff only on `ServiceUnavailableException` (5xx), not on 4xx
+  - `onRetryExhaustedThrow` unwraps to `ServiceUnavailableException` instead of `RetryExhaustedException`
+- Added dependencies: `spring-webflux`, `spring-context`, `reactor-netty-http`, `jackson-databind` (Jackson 3), `mockwebserver3-junit5:5.0.0-alpha.16`
+- Client sub-package: `dev.alexmachekhin.random.client`
+- 10 unit tests using MockWebServer covering:
+  - Successful response parsing
+  - Correct request path verification
+  - InvalidRequestException on 400
+  - ServiceUnavailableException on 500 and 503
+  - Timeout behavior with slow server
+  - Retry on server error (2 failures then success, verifies 3 requests)
+  - Retry exhaustion on persistent server error
+  - No retry on 400 client error (verifies single request)
+  - Builder defaults
+- All 40 tests pass (16 common + 14 server + 10 client), BUILD SUCCESS
+## Task 6: Client Synchronous Wrapper — COMPLETE
+- Added `getRandomNumberSync(int min, int max)` method that blocks on the reactive `getRandomNumber()` call and returns `RandomResponse` directly
+- Added `getRandomNumberSync()` overloaded method (no parameters) that uses server defaults (sends request without min/max query params)
+- Added `getRandomNumber()` reactive overload (no parameters) for the no-params path, with same error handling and timeout as the parameterized version
+- Both sync methods respect the configured timeout via the underlying `Mono.timeout()`
+- 6 new tests covering:
+  - Successful synchronous response with min/max
+  - Successful synchronous response with server defaults (no params)
+  - Correct request path verification for server defaults (no query params sent)
+  - Timeout on slow server for synchronous call with min/max
+  - Timeout on slow server for synchronous defaults call
+  - InvalidRequestException propagation through synchronous call
+- All 46 tests pass (16 common + 14 server + 16 client), BUILD SUCCESS
+## Task 7: Integration Test — End-to-End — COMPLETE
+- Added `random-server`, `spring-boot-starter-webflux`, and `spring-boot-starter-actuator` as test-scoped dependencies in random-client pom.xml
+- Created `RandomNumberClientIntegrationTest` in random-client using `@SpringBootTest(classes = RandomServerApplication.class, webEnvironment = RANDOM_PORT)`
+- Injects `@LocalServerPort` and creates `RandomNumberClient` pointed at the running server
+- 6 integration tests covering:
+  - Successful round-trip: client sends request, server generates number, client deserializes response correctly
+  - Result within range across 100 requests (verifying min, max, result, and timestamp on each)
+  - Reactive API (Mono) round-trip with correct deserialization
+  - Error handling: min > max → InvalidRequestException with correct message and status 400
+  - Error handling: min == max → InvalidRequestException with correct message and status 400
+  - Server defaults: no-param request returns defaults (min=1, max=100)
+- All 52 tests pass (16 common + 14 server + 22 client), BUILD SUCCESS
+## Task 8: Documentation and Build Verification — COMPLETE
+- Created README.md at project root with:
+  - Project overview and module descriptions
+  - Build instructions (`mvn clean test`)
+  - How to run the server (`mvn spring-boot:run`) with configuration table
+  - API documentation for `GET /api/random` (parameters, success/error responses)
+  - Actuator endpoints documentation (`/actuator/health`, `/actuator/metrics/random.requests.total`)
+  - Client library usage examples (reactive and synchronous APIs, builder configuration)
+  - Typed exception documentation (`InvalidRequestException`, `ServiceUnavailableException`)
+- Added explicit `<testFailureIgnore>false</testFailureIgnore>` to maven-surefire-plugin in parent POM
+- Verified `mvn clean test` from project root: all 52 tests pass (16 common + 14 server + 22 client), BUILD SUCCESS

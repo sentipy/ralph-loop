@@ -1,0 +1,13 @@
+server:
+  port: 8080
+
+app:
+  random:
+    default-min: 1
+    default-max: 100
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
